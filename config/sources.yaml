@@ -1,0 +1,33 @@
+sources:
+  - name: BBC Sport
+    url: https://feeds.bbci.co.uk/sport/rss.xml
+    category: sports
+    enabled: true
+  - name: ESPN Top Headlines
+    url: https://www.espn.com/espn/rss/news
+    category: sports
+    enabled: true
+  - name: BBC Entertainment & Arts
+    url: https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml
+    category: entertainment
+    enabled: true
+  - name: Variety
+    url: https://variety.com/feed/
+    category: entertainment
+    enabled: true
+  - name: BBC Politics
+    url: https://feeds.bbci.co.uk/news/politics/rss.xml
+    category: politics
+    enabled: true
+  - name: BBC Business
+    url: https://feeds.bbci.co.uk/news/business/rss.xml
+    category: business
+    enabled: true
+  - name: BBC Technology
+    url: https://feeds.bbci.co.uk/news/technology/rss.xml
+    category: technology
+    enabled: true
+  - name: BBC World News
+    url: https://feeds.bbci.co.uk/news/world/rss.xml
+    category: other
+    enabled: true
