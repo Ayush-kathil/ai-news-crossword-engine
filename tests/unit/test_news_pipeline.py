@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
+import httpx
 import pytest
 
 from src.core.config import NewsSourceConfig
-from src.core.exceptions import ConfigurationError, NewsValidationError
+from src.core.exceptions import ConfigurationError, NewsCollectionError, NewsValidationError
 from src.core.schemas import NewsArticle, NewsCategory
 from src.news.article_extractor import ArticleExtractor
 from src.news.cache import NewsCache, ensure_disjoint_dates
@@ -124,3 +126,89 @@ def test_news_collector_caches_by_date(tmp_path: Path) -> None:
     first = collector.collect_for_date(target, sources, use_cache=True, fetch_full_text=False)
     assert len(first) == 1
     assert (tmp_path / "cache" / "2026-12-30" / "articles.json").exists()
+
+
+def test_rss_provider_atom_malformed_xml_and_http_failures() -> None:
+    atom_xml = """<?xml version="1.0" encoding="utf-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <title>Atom Tech Story</title>
+        <link href="https://example.com/atom/1"/>
+        <published>2026-12-30T11:00:00Z</published>
+        <summary>Detailed Atom summary text exceeding minimum length.</summary>
+      </entry>
+      <entry>
+        <title>Bad Date Entry</title>
+        <link href="https://example.com/atom/2"/>
+        <published>not-a-valid-date</published>
+      </entry>
+    </feed>"""
+    atom_items = RSSNewsProvider.parse_feed_xml(atom_xml, NewsCategory.TECHNOLOGY, "AtomPub")
+    assert len(atom_items) == 1
+    assert atom_items[0].title == "Atom Tech Story"
+
+    with pytest.raises(NewsCollectionError, match="Malformed XML"):
+        RSSNewsProvider.parse_feed_xml("<rss><unclosed>", NewsCategory.OTHER, "BrokenFeed")
+
+    def _mock_transport(request: httpx.Request) -> httpx.Response:
+        if "broken" in str(request.url):
+            raise httpx.ReadTimeout("timeout", request=request)
+        return httpx.Response(200, request=request, text=atom_xml)
+
+    transport = httpx.MockTransport(_mock_transport)
+    orig_client = httpx.Client
+
+    def _patched_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return orig_client(*args, **kwargs)
+
+    sources = [
+        NewsSourceConfig(name="Disabled", url="https://example.com/off", category=NewsCategory.OTHER, enabled=False),
+        NewsSourceConfig(name="Broken", url="https://example.com/broken", category=NewsCategory.OTHER, enabled=True),
+        NewsSourceConfig(name="Working", url="https://example.com/ok", category=NewsCategory.TECHNOLOGY, enabled=True),
+    ]
+    with patch("src.news.source_registry.httpx.Client", side_effect=_patched_client):
+        fetched = RSSNewsProvider().fetch_items(sources)
+    assert len(fetched) == 1
+    assert fetched[0].publisher == "Working"
+
+
+def test_article_extractor_robots_paywall_timeout_and_html_cleaning() -> None:
+    html_page = (
+        "<html><body><nav>Menu links</nav><script>var x=1;</script>"
+        "<article><p>Short.</p>"
+        "<p>Researchers in Zurich announced a major battery breakthrough on Wednesday morning.</p>"
+        "<p>The new solid-state cell doubles energy density while cutting charging time.</p>"
+        "</article></body></html>"
+    )
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/robots.txt"):
+            return httpx.Response(200, request=request, text="User-agent: *\nDisallow: /private/\n")
+        if "/paywall" in url:
+            return httpx.Response(403, request=request)
+        if "/timeout" in url:
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(200, request=request, text=html_page)
+
+    transport = httpx.MockTransport(_handler)
+    orig_client = httpx.Client
+
+    def _patched_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return orig_client(*args, **kwargs)
+
+    extractor = ArticleExtractor(respect_robots=True)
+    with patch("src.news.article_extractor.httpx.Client", side_effect=_patched_client):
+        # 1. Disallowed by robots.txt -> returns fallback
+        assert extractor.extract_text("https://example.com/private/story", "fallback") == "fallback"
+        # 2. HTTP 403 -> returns fallback
+        assert extractor.extract_text("https://example.com/paywall", "fallback") == "fallback"
+        # 3. Timeout -> returns fallback
+        assert extractor.extract_text("https://example.com/timeout", "fallback") == "fallback"
+        # 4. Valid HTML -> extracts clean article paragraphs without nav/script/short p
+        extracted = extractor.extract_text("https://example.com/public/story", "fallback")
+        assert "Researchers in Zurich" in extracted
+        assert "Menu links" not in extracted
+        assert "Short." not in extracted
