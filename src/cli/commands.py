@@ -131,6 +131,60 @@ def evaluate(
 
 
 @app.command()
+def run(
+    training_rounds: int = typer.Option(5, "--training-rounds", min=1, max=30, help="Number of sequential training rounds."),
+    evaluation_days: int = typer.Option(3, "--evaluation-days", min=1, max=10, help="Number of unseen evaluation days."),
+    train_dates: Optional[str] = typer.Option(None, "--train-dates", help="Comma-separated YYYY-MM-DD training dates."),
+    eval_dates: Optional[str] = typer.Option(None, "--eval-dates", help="Comma-separated YYYY-MM-DD evaluation dates."),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Allow overwriting existing artifacts."),
+) -> None:
+    """Execute full end-to-end training followed by frozen unseen-date evaluation."""
+    try:
+        parsed_train = _parse_dates(train_dates, training_rounds, offset_days=evaluation_days)
+        parsed_eval = _parse_dates(eval_dates, evaluation_days, offset_days=0)
+        cfg, llm, collector, builder, artifacts = _build_runtime()
+
+        trainer = TrainingRunner(
+            config=cfg,
+            news_collector=collector,
+            creator_llm=llm,
+            player_llm=llm,
+            grid_builder=builder,
+            artifact_manager=artifacts,
+        )
+        console.print(
+            f"[bold]Running {training_rounds}-round training[/bold] on {[d.isoformat() for d in parsed_train]}"
+        )
+        train_result = trainer.run(train_dates=parsed_train, overwrite=overwrite)
+
+        evaluator = EvaluationRunner(
+            config=cfg,
+            news_collector=collector,
+            creator_llm=llm,
+            player_llm=llm,
+            grid_builder=builder,
+            artifact_manager=artifacts,
+        )
+        console.print(
+            f"[bold]Running {evaluation_days}-day frozen evaluation[/bold] on {[d.isoformat() for d in parsed_eval]}"
+        )
+        eval_result = evaluator.run(
+            eval_dates=parsed_eval,
+            trained_strategy=train_result.final_strategy,
+            training_dates=parsed_train,
+            overwrite=overwrite,
+        )
+        console.print(
+            f"[green]Pipeline complete.[/green] Training mean solved: "
+            f"{train_result.summary.overall_mean_solved:.2f} | "
+            f"Eval days: {len(eval_result.rounds)}"
+        )
+    except CrosswordEngineError as exc:
+        console.print(f"[red]Run failed:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@app.command()
 def report() -> None:
     """Display experiment analytics from outputs/reports/experiment_summary.json."""
     cfg = load_config()

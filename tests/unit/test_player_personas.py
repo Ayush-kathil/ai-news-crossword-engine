@@ -133,8 +133,10 @@ def test_miss_counter_resets_after_correct_guess_and_no_memory_between_puzzles()
     articles = _sample_articles()
 
     # Sequence for SportsFan (limit 3): miss, miss, HIT (resets to 0), miss, miss, miss -> gives up at 6th clue
-    answers = [e.answer for e in puzzle.entries]
-    sequence = ["BAD", "BAD", answers[2], "BAD", "BAD", "BAD", answers[6], answers[7]]
+    answer_map = {e.clue_id: e.answer for e in puzzle.entries}
+    player = SportsFanPlayer(DeterministicMockLLMClient())
+    ordered_clues = player._order_clues(player_view.clues)
+    sequence = ["BAD", "BAD", answer_map[ordered_clues[2].clue_id], "BAD", "BAD", "BAD", "BAD", "BAD"]
     call_idx = {"i": 0}
 
     def _seq_handler(_p: str, _s: str) -> PlayerGuessResponse:
@@ -156,13 +158,13 @@ def test_miss_counter_resets_after_correct_guess_and_no_memory_between_puzzles()
 
     # Play a second puzzle with all-correct responses: proves no persistent memory/miss carryover
     all_correct_idx = {"i": 0}
-    correct_llm = DeterministicMockLLMClient(
-        {
-            PlayerGuessResponse: lambda _p, _s: PlayerGuessResponse(
-                guess=answers[all_correct_idx.__setitem__("i", all_correct_idx["i"] + 1) or all_correct_idx["i"] - 1]
-            )
-        }
-    )
+
+    def _all_correct(_p: str, _s: str) -> PlayerGuessResponse:
+        idx = all_correct_idx["i"]
+        all_correct_idx["i"] += 1
+        return PlayerGuessResponse(guess=answer_map[ordered_clues[idx].clue_id])
+
+    correct_llm = DeterministicMockLLMClient({PlayerGuessResponse: _all_correct})
     player2 = SportsFanPlayer(correct_llm)
     res2 = player2.play(player_view, ctx, AnswerVerifier(puzzle))
     assert res2.solved_count == 8
@@ -181,3 +183,77 @@ def test_player_handles_empty_news_context_gracefully() -> None:
     assert res.gave_up is True
     assert res.attempts[0].permitted_article_count == 0
     assert res.attempts[0].permitted_headline_count == 0
+
+
+def test_crossing_letter_propagation_and_no_leak_on_miss() -> None:
+    puzzle = _sample_puzzle()
+    player_view = puzzle.to_player_view()
+    articles = _sample_articles()
+
+    # Find an intersecting pair: first clue in Sports ordering and a crossing clue
+    player_dummy = SportsFanPlayer(DeterministicMockLLMClient())
+    ordered = player_dummy._order_clues(player_view.clues)
+    first_clue = ordered[0]
+    first_entry = next(e for e in puzzle.entries if e.clue_id == first_clue.clue_id)
+
+    prompts_seen: list[str] = []
+
+    def _handler(prompt: str, _sys: str) -> PlayerGuessResponse:
+        prompts_seen.append(prompt)
+        if f"Clue ID: {first_clue.clue_id}" in prompt:
+            return PlayerGuessResponse(guess=first_entry.answer)
+        return PlayerGuessResponse(guess="ZZZZZZ")
+
+    llm = DeterministicMockLLMClient({PlayerGuessResponse: _handler})
+    ctx = InformationAccessFilter.build_context(PersonaType.SPORTS_FAN, articles)
+    SportsFanPlayer(llm).play(player_view, ctx, AnswerVerifier(puzzle))
+
+    # Any clue crossing first_clue must show at least one revealed letter (not all '_')
+    first_cells = {
+        (
+            first_clue.row + (i if first_clue.direction.value == "down" else 0),
+            first_clue.col + (i if first_clue.direction.value == "across" else 0),
+        )
+        for i in range(first_clue.length)
+    }
+    for clue, prompt in zip(ordered[1:len(prompts_seen)], prompts_seen[1:]):
+        clue_cells = {
+            (
+                clue.row + (i if clue.direction.value == "down" else 0),
+                clue.col + (i if clue.direction.value == "across" else 0),
+            )
+            for i in range(clue.length)
+        }
+        pattern_line = [
+            line for line in prompt.splitlines() if line.startswith("Current Crossing Pattern:")
+        ][0]
+        pattern_val = pattern_line.split(":", 1)[1].strip()
+        if first_cells & clue_cells:
+            assert any(ch.isalpha() for ch in pattern_val.split())
+        else:
+            assert all(ch == "_" for ch in pattern_val.split())
+
+
+def test_persona_aware_clue_ordering() -> None:
+    puzzle = _sample_puzzle()
+    view = puzzle.to_player_view()
+    llm = DeterministicMockLLMClient(
+        {PlayerGuessResponse: lambda _p, _s: PlayerGuessResponse(guess="WRONG")}
+    )
+    articles = _sample_articles()
+
+    sp_res = SportsFanPlayer(llm).play(
+        view, InformationAccessFilter.build_context(PersonaType.SPORTS_FAN, articles), AnswerVerifier(puzzle)
+    )
+    clue_topics = {c.clue_id: c.topic for c in view.clues}
+    # Sports clues must be attempted first
+    sp_topics = [clue_topics[a.clue_id] for a in sp_res.attempts]
+    assert sp_topics[0] == NewsCategory.SPORTS
+
+    ca_res = CurrentAffairsFanPlayer(llm).play(
+        view,
+        InformationAccessFilter.build_context(PersonaType.CURRENT_AFFAIRS_FAN, articles),
+        AnswerVerifier(puzzle),
+    )
+    ca_topics = [clue_topics[a.clue_id] for a in ca_res.attempts]
+    assert ca_topics[0] in {NewsCategory.POLITICS, NewsCategory.BUSINESS, NewsCategory.TECHNOLOGY}

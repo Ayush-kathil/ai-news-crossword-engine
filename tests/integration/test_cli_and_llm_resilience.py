@@ -159,7 +159,71 @@ def test_cli_train_evaluate_report_validate_runtime(
         assert "Validated 8 internal puzzle(s)" in val_res.stdout
 
     assert (outputs_dir / "training" / "improvement_log.json").exists()
+    assert (outputs_dir / "training" / "creator_policy.json").exists()
     assert (outputs_dir / "training" / "final_strategy.json").exists()
+    assert (outputs_dir / "reports" / "experiment_summary.json").exists()
+    for i in range(1, 4):
+        assert (outputs_dir / "final" / f"eval_{i}_internal.json").exists()
+
+
+def test_cli_combined_run_command_success_and_missing_news_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_dir = tmp_path / "news_cache"
+    outputs_dir = tmp_path / "outputs"
+    logs_dir = tmp_path / "logs"
+
+    train_dates = [date(2026, 12, 20 + i) for i in range(5)]
+    eval_dates = [date(2026, 12, 28 + i) for i in range(3)]
+    _seed_news_cache(cache_dir, train_dates + eval_dates)
+
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
+    monkeypatch.setenv("NEWS_CACHE_DIR", str(cache_dir))
+    monkeypatch.setenv("OUTPUTS_DIR", str(outputs_dir))
+    monkeypatch.setenv("LOGS_DIR", str(logs_dir))
+
+    mock_llm = _mock_llm()
+    runner = CliRunner()
+
+    with patch("src.cli.commands.build_llm_client", return_value=mock_llm):
+        res = runner.invoke(
+            app,
+            [
+                "run",
+                "--training-rounds",
+                "5",
+                "--evaluation-days",
+                "3",
+                "--train-dates",
+                ",".join(d.isoformat() for d in train_dates),
+                "--eval-dates",
+                ",".join(d.isoformat() for d in eval_dates),
+            ],
+        )
+        assert res.exit_code == 0, res.stdout
+        assert "Pipeline complete" in res.stdout
+
+        # Failure path: missing news date exits cleanly with code 1
+        bad_res = runner.invoke(
+            app,
+            [
+                "run",
+                "--training-rounds",
+                "1",
+                "--evaluation-days",
+                "1",
+                "--train-dates",
+                "2020-01-01",
+                "--eval-dates",
+                "2020-01-02",
+                "--overwrite",
+            ],
+        )
+        assert bad_res.exit_code == 1
+        assert "Run failed" in bad_res.stdout
+
+    assert (outputs_dir / "training" / "creator_policy.json").exists()
+    assert (outputs_dir / "training" / "improvement_log.json").exists()
     assert (outputs_dir / "reports" / "experiment_summary.json").exists()
     for i in range(1, 4):
         assert (outputs_dir / "final" / f"eval_{i}_internal.json").exists()

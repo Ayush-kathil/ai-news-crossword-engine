@@ -63,17 +63,23 @@ class ArtifactManager:
         return round_dir
 
     def save_final_strategy(self, strategy: CreatorStrategy, overwrite: bool = True) -> Path:
-        """Persist the latest learned CreatorStrategy."""
-        return self.write_json(
+        """Persist the latest learned CreatorStrategy to creator_policy.json (and final_strategy.json)."""
+        policy_path = self.write_json(
+            self.training_dir / "creator_policy.json", strategy, overwrite=overwrite
+        )
+        self.write_json(
             self.training_dir / "final_strategy.json", strategy, overwrite=overwrite
         )
+        return policy_path
 
     def load_final_strategy(self) -> CreatorStrategy:
-        """Load the trained CreatorStrategy from disk."""
-        path = self.training_dir / "final_strategy.json"
+        """Load the trained CreatorStrategy from creator_policy.json or final_strategy.json."""
+        policy_path = self.training_dir / "creator_policy.json"
+        legacy_path = self.training_dir / "final_strategy.json"
+        path = policy_path if policy_path.exists() else legacy_path
         if not path.exists():
             raise ConfigurationError(
-                f"No trained strategy found at {path}. Run 'train' first."
+                f"No trained creator policy found at {policy_path}. Run 'train' or 'run' first."
             )
         return CreatorStrategy.model_validate_json(path.read_text(encoding="utf-8"))
 

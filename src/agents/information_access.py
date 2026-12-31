@@ -111,3 +111,10 @@ class AnswerVerifier:
         self._checked_clues.add(clue_id)
         normalized = guess.strip().upper()
         return normalized == self.__answers[clue_id]
+
+    def verify_and_reveal(self, clue_id: str, guess: str) -> tuple[bool, str | None]:
+        """Verify *guess* once and return the confirmed word ONLY when *guess* is exact."""
+        is_correct = self.verify_once(clue_id, guess)
+        if is_correct:
+            return True, self.__answers[clue_id]
+        return False, None
